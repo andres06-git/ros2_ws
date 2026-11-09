@@ -1,0 +1,48 @@
+<launch>
+
+      <!-- Rutas del modelo, configuracion de RViz2 y parametros de Gazebo -->
+      <let name="urdf_path" value="$(find-pkg-share robx7_description)/urdf/robx7.urdf.xacro"/>
+      <let name="rviz_config_path" value="$(find-pkg-share robx7_description)/rviz/robx7_config.rviz"/>
+      <let name="gazebo_config_path" value="$(find-pkg-share robx7_description)/config/robx7_gazebo_config.yaml"/>
+
+      <!-- Inicia Gazebo con un mundo vacio -->
+      <include file="$(find-pkg-share ros_gz_sim)/launch/gz_sim.launch.py">
+            <arg name="gz_args" value=" -r empty.sdf"/>
+      </include>
+    
+      <!-- Conecta el reloj de Gazebo con ROS 2 -->
+      <node pkg="ros_gz_bridge" exec="parameter_bridge" name="cloc_bridge" 
+          output="screen" args="/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock">
+      </node>
+
+      <!-- Publica la descripcion y las transformaciones del robot -->
+      <node pkg="robot_state_publisher" exec="robot_state_publisher" name="robot_state_publisher">
+            <param name="robot_description" value="$(command 'xacro $(var urdf_path)')"/>
+            <param name="use_sim_time" value="true"/>
+      </node>
+
+      <!-- Inserta el modelo robx7 en el mundo de Gazebo -->
+      <node pkg="ros_gz_sim" exec="create" name="spawn_robx7" output="screen" 
+            args="-topic robot_description -name robx7">
+      </node>
+
+      <!-- Inicia el publicador del estado de las articulaciones -->
+      <node pkg="controller_manager" exec="spawner" name="joint_state_broadcaster_spawner" output="screen" 
+            args="joint_state_broadcaster --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+
+      <!-- Inicia el controlador de posicion del brazo -->
+      <node pkg="controller_manager" exec="spawner" name="brazo_position_controller_spawner" output="screen" 
+            args="brazo_position_controller --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+
+      <!-- Inicia el controlador de posicion del gripper -->
+      <node pkg="controller_manager" exec="spawner" name="gripper_position_controller_spawner" output="screen" 
+            args="gripper_position_controller --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+
+      <!-- Abre RViz2 con la configuracion personalizada -->
+      <node pkg="rviz2" exec="rviz2" name="rviz" args="-d $(var rviz_config_path)" output="screen">
+            <param name="use_sim_time" value="true"/>
+      </node>
+
+
+
+</launch>

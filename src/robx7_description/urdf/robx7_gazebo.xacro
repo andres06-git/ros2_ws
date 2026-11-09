@@ -1,0 +1,80 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <ros2_control name="RobotHardwareInterface" type="system">
+    <hardware>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+    </hardware>
+  
+    <!-- Interfaces de control de las articulaciones del brazo -->
+    <joint name="base_first_joint">
+      <command_interface name="position">
+        <param name="min">-${PI}</param>
+        <param name="max"> ${PI}</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+
+    <joint name="first_second_joint">
+      <command_interface name="position">
+        <param name="min">-${PI/2}</param>
+        <param name="max"> ${PI/2}</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+
+    <joint name="second_third_joint">
+      <command_interface name="position">
+        <param name="min">-${PI/2}</param>
+        <param name="max"> ${PI/2}</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+
+    <joint name="third_fourth_joint">
+      <command_interface name="position">
+        <param name="min">-${PI/2}</param>
+        <param name="max">${PI/2}</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+
+     <joint name="fourth_fifth_joint">
+      <command_interface name="position">
+        <param name="min">0.0</param>
+        <param name="max">0.10</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+
+    <!-- Interfaces de control del gripper -->
+    <joint name="gripper_base_finger_left">
+      <command_interface name="position">
+        <param name="min">0.0</param>
+        <param name="max">${gripper_base_width/2-gripper_finger_height}</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+
+    <!-- El dedo derecho sigue el movimiento del izquierdo -->
+    <joint name="gripper_base_finger_right">
+      <param name="mimic">gripper_base_finger_left</param>
+      <param name="multiplier">-1.0</param>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+
+  <!-- Plugin que conecta Gazebo con ros2_control -->
+  <gazebo>
+      <plugin filename="gz_ros2_control-system"
+              name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+          <parameters>$(find robx7_description)/config/robx7_gazebo_config.yaml</parameters>
+      </plugin>
+  </gazebo>
+</robot>

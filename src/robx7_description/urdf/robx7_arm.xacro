@@ -1,0 +1,224 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    
+    <!-- Dimensiones y masa de la base -->
+    <xacro:property name="base_link_length" value="0.3"/>
+    <xacro:property name="base_link_width" value="0.3"/>
+    <xacro:property name="base_link_height" value="0.1"/>
+    <xacro:property name="base_link_mass" value="0.1"/>
+
+    <!-- Dimensiones y masa del primer eslabon -->
+    <xacro:property name="first_link_length" value="0.1"/>
+    <xacro:property name="first_link_radius" value="0.05"/>
+    <xacro:property name="first_link_mass" value="1.0"/>
+    
+    <!-- Dimensiones y masa del segundo eslabon -->
+    <xacro:property name="second_link_length" value="0.4"/>
+    <xacro:property name="second_link_radius" value="0.05"/>
+    <xacro:property name="second_link_mass" value="1.0"/>
+    <xacro:property name="second_link_rpy" value="0.0 ${PI/2} 0.0"/>
+    
+    <!-- Dimensiones y masa del tercer eslabon -->
+    <xacro:property name="third_link_length" value="0.3"/>
+    <xacro:property name="third_link_radius" value="0.05"/>
+    <xacro:property name="third_link_mass" value="1.0"/>
+    <xacro:property name="third_link_rpy" value="0.0 ${PI/2} 0.0"/>
+
+    <!-- Dimensiones y masa del cuarto eslabon -->
+    <xacro:property name="fourth_link_length" value="0.18"/>
+    <xacro:property name="fourth_link_radius" value="0.045"/>
+    <xacro:property name="fourth_link_mass" value="0.3"/>
+    <xacro:property name="fourth_link_rpy" value="0.0 ${PI/2} 0.0"/>
+
+    <!-- Dimensiones y masa del quinto eslabon -->
+    <xacro:property name="fifth_link_length" value="0.18"/>
+    <xacro:property name="fifth_link_radius" value="0.03"/>
+    <xacro:property name="fifth_link_mass" value="0.2"/>
+    <xacro:property name="fifth_link_rpy" value="0.0 ${PI/2} 0.0"/>
+
+    <!-- Marco de referencia del robot -->
+    <link name="world"/>
+
+    <!-- Base del robot -->
+    <link name="base_link">
+        <visual>
+            <origin xyz="0.0 0.0 ${base_link_height/2}" rpy="0.0 0.0 0.0"/>
+            <geometry>  
+                <box size="${base_link_length} ${base_link_width} ${base_link_height}"/>
+            </geometry>
+            <material name="gray"/>
+        </visual>
+        
+        <!-- Propiedades fisicas de la base -->
+        <xacro:box_inertia m="${base_link_mass}" x="${base_link_length}" y="${base_link_width}" z="${base_link_height}" o_xyz="0.0 0.0 ${base_link_height/2}" o_rpy="0.0 0.0 0.0"/>
+        
+        <!-- Geometria utilizada para las colisiones -->
+        <collision>
+            <origin xyz="0.0 0.0 ${base_link_height/2}" rpy="0.0 0.0 0.0"/>
+            <geometry>
+                <box size="${base_link_length} ${base_link_width} ${base_link_height}"/>
+            </geometry>
+        </collision>
+    </link> 
+    
+    <!-- Primer eslabon del brazo -->
+    <link name="first_link">
+        <visual>
+            <origin xyz="0.0 0.0 ${first_link_length/2}" rpy="0.0 0.0 0.0"/>
+            <geometry>  
+                <cylinder radius="${first_link_radius}" length="${first_link_length}"/>
+            </geometry>
+            <material name="blue"/>
+        </visual>
+        <xacro:cylinder_inertia m="${first_link_mass}" r="${first_link_radius}" l="${first_link_length}" o_xyz="0.0 0.0 ${first_link_length/2}" o_rpy="0.0 0.0 0.0"/>
+        <collision>
+            <origin xyz="0.0 0.0 ${first_link_length/2}" rpy="0.0 0.0 0.0"/>
+            <geometry>
+                <cylinder radius="${first_link_radius}" length="${first_link_length}"/>
+            </geometry>
+        </collision>
+    </link> 
+
+    <!-- Segundo eslabon del brazo -->
+    <link name="second_link">
+        <visual>
+            <origin xyz="${second_link_length/2} 0.0 0.0" rpy="${second_link_rpy}"/>
+            <geometry>  
+                <cylinder radius="${second_link_radius}" length="${second_link_length}"/>
+            </geometry>
+            <material name="gray"/>
+        </visual> 
+        <xacro:cylinder_inertia m="${second_link_mass}" r="${second_link_radius}" l="${second_link_length}" o_xyz="${second_link_length/2} 0.0 0.0" o_rpy="${second_link_rpy}"/>
+        <collision>
+            <origin xyz="${second_link_length/2} 0.0 0.0" rpy="${second_link_rpy}"/>
+            <geometry>
+                <cylinder radius="${second_link_radius}" length="${second_link_length}"/>
+            </geometry>
+        </collision>
+    </link>
+
+    <!-- Tercer eslabon del brazo -->
+    <link name="third_link">
+        <visual>
+            <origin xyz="${third_link_length/2} 0.0 0.0" rpy="${third_link_rpy}"/>
+            <geometry>  
+                <cylinder radius="${third_link_radius}" length="${third_link_length}"/>
+            </geometry>
+            <material name="blue"/>
+        </visual> 
+        <xacro:cylinder_inertia m="${third_link_mass}" r="${third_link_radius}" l="${third_link_length}" o_xyz="${third_link_length/2} 0.0 0.0" o_rpy="${third_link_rpy}"/>
+        <collision>
+            <origin xyz="${third_link_length/2} 0.0 0.0" rpy="${third_link_rpy}"/>
+            <geometry>
+                <cylinder radius="${third_link_radius}" length="${third_link_length}"/>
+            </geometry>
+        </collision>
+    </link>
+
+    <!-- Cuarto eslabon del brazo -->
+    <link name="fourth_link">
+    <visual>
+        <origin xyz="${fourth_link_length/2} 0.0 0.0" rpy="${fourth_link_rpy}"/>
+        <geometry>
+            <cylinder radius="${fourth_link_radius}" length="${fourth_link_length}"/>
+        </geometry>
+        <material name="gray"/>
+    </visual>
+    <xacro:cylinder_inertia
+        m="${fourth_link_mass}"
+        r="${fourth_link_radius}"
+        l="${fourth_link_length}"
+        o_xyz="${fourth_link_length/2} 0.0 0.0"
+        o_rpy="${fourth_link_rpy}"/>
+
+    <collision>
+        <origin xyz="${fourth_link_length/2} 0.0 0.0" rpy="${fourth_link_rpy}"/>
+        <geometry>
+            <cylinder radius="${fourth_link_radius}" length="${fourth_link_length}"/>
+        </geometry>
+        </collision>
+    </link>
+
+    <!-- Quinto eslabon del brazo -->
+    <link name="fifth_link">
+    <visual>
+        <origin xyz="${fifth_link_length/2} 0.0 0.0" rpy="${fifth_link_rpy}"/>
+        <geometry>
+            <cylinder radius="${fifth_link_radius}" length="${fifth_link_length}"/>
+        </geometry>
+        <material name="blue"/>
+    </visual>
+
+    <xacro:cylinder_inertia
+        m="${fifth_link_mass}"
+        r="${fifth_link_radius}"
+        l="${fifth_link_length}"
+        o_xyz="${fifth_link_length/2} 0.0 0.0"
+        o_rpy="${fifth_link_rpy}"/>
+
+    <collision>
+        <origin xyz="${fifth_link_length/2} 0.0 0.0" rpy="${fifth_link_rpy}"/>
+            <geometry>
+                <cylinder radius="${fifth_link_radius}" length="${fifth_link_length}"/>
+            </geometry>
+        </collision>
+    </link>
+
+    <!-- Union fija entre el mundo y la base -->
+    <joint name="world_base_joint" type="fixed">
+        <parent link="world"/>
+        <child link="base_link"/>
+        <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+    </joint>
+
+    <!-- Primera articulacion, giro de la base -->
+    <joint name="base_first_joint" type="revolute">
+        <parent link="base_link"/>
+        <child link="first_link"/>
+        <origin xyz = "0.0 0.0 ${base_link_height}" rpy = "0.0 0.0 0.0"/>
+        <axis xyz="0 0 1"/>
+        <limit lower="-${PI}" upper="${PI}" effort="${effort}" velocity="${velocity}"/>
+        <dynamics damping="${joint_damping}" friction="0.0"/>
+    </joint>
+
+    <!-- Segunda articulacion, conexion del primer y segundo eslabon -->
+    <joint name="first_second_joint" type="revolute">
+        <parent link="first_link"/>
+        <child link="second_link"/>
+        <origin xyz = "0.0 0.0 ${first_link_length}" rpy = "-${PI/2} -${PI/2} 0.0"/>
+        <axis xyz="0 0 1"/>
+        <limit lower="-${PI/2}" upper="${PI/2}" effort="${effort}" velocity="${velocity}"/>
+        <dynamics damping="${joint_damping}" friction="0.0"/>
+    </joint>
+
+    <!-- Tercera articulacion, conexion del segundo y tercer eslabon -->
+    <joint name="second_third_joint" type="revolute">
+        <parent link="second_link"/>
+        <child link="third_link"/>
+        <origin xyz = "${second_link_length} 0.0 0.0" rpy = "0 0 0.0"/>
+        <axis xyz="0 0 1"/>
+        <limit lower="-${PI/2}" upper="${PI/2}" effort="${effort}" velocity="${velocity}"/>
+        <dynamics damping="${joint_damping}" friction="0.0"/>
+    </joint>
+
+    <!-- Cuarta articulacion, conexion del tercer y cuarto eslabon -->
+    <joint name="third_fourth_joint" type="revolute">
+        <parent link="third_link"/>
+        <child link="fourth_link"/>
+        <origin xyz="${third_link_length} 0.0 0.0" rpy="0.0 0.0 0.0"/>
+        <axis xyz="0 0 1"/>
+        <limit lower="-${PI/2}" upper="${PI/2}" effort="${effort}" velocity="${velocity}"/>
+        <dynamics damping="${joint_damping}" friction="0.0"/>
+    </joint>
+
+    <!-- Quinta articulacion, extension telescopica del brazo -->
+    <joint name="fourth_fifth_joint" type="prismatic">
+    <parent link="fourth_link"/>
+    <child link="fifth_link"/>
+    <origin xyz="${fourth_link_length} 0.0 0.0" rpy="0.0 0.0 0.0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="0.0" upper="0.10" effort="${effort}" velocity="${velocity}"/>
+    <dynamics damping="${joint_damping}" friction="0.0"/>
+</joint>
+
+</robot>
