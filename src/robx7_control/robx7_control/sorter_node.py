@@ -17,7 +17,15 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String, Float64MultiArray
 from builtin_interfaces.msg import Duration
 
-from robx7_control.kinematics import inverse_kinematics_oriented
+from robx7_control.kinematics import (
+    forward_kinematics, inverse_kinematics_oriented,
+)
+from robx7_control import placement
+
+# Inclinaciones de herramienta que se prueban al depositar (de la preferida a
+# la menos preferida). Los huecos lejanos de las plataformas laterales solo
+# son alcanzables con la ultima.
+PLACE_PITCHES = (2.1, 2.0, 1.9)
 
 
 class SorterExecutor(Node):
@@ -58,6 +66,46 @@ class SorterExecutor(Node):
             else {self.color_filter}
         )
 
+        # Varios cubos por color: cada plataforma tiene `slots_per_platform`
+        # huecos sobre el eje `slot_axis` (ver placement.py).
+        self.slots_per_platform = max(1, int(
+            self.declare_parameter('slots_per_platform', 2).value))
+        self.slot_axis = str(self.declare_parameter('slot_axis', 'x').value).lower()
+        if self.slot_axis not in ('x', 'y'):
+            self.slot_axis = 'x'
+        # Segundos seguidos sin ningun cubo pendiente para dar la escena por vacia.
+        self.clear_confirm_time = float(
+            self.declare_parameter('clear_confirm_time', 3.0).value)
+        self.platform_slots = {
+            color: placement.slot_positions(
+                dest_y, self.slot_axis, self.slots_per_platform)
+            for color, dest_y in self.destinations.items()
+        }
+        self.placed_count = {color: 0 for color in self.destinations}
+        self.used_slots = {color: set() for color in self.destinations}
+        self.already_in_place = {color: set() for color in self.destinations}
+        self.active_slot = None        # (indice, x, y) del hueco del objeto activo
+        self.seen_any = False          # se vio algun cubo objetivo alguna vez
+        self.scene_cleared = False
+        self.clear_since = None
+        self.last_detections = []
+        # Con escena aleatoria, no recoger nada hasta que /scene/ready confirme
+        # que los cubos ya estan colocados (evita tomar un cubo que luego se mueve).
+        self.wait_for_scene = bool(
+            self.declare_parameter('wait_for_scene', False).value)
+        self.scene_ready = not self.wait_for_scene
+        # Si /scene/ready nunca llega (p. ej. el generador de escena fallo o publico
+        # antes de que este nodo existiera), seguir tras este tiempo en vez de
+        # quedarse esperando para siempre. 0 = esperar sin limite.
+        self.scene_ready_timeout = float(
+            self.declare_parameter('scene_ready_timeout', 90.0).value)
+        # Metricas por cubo: tiempo del ciclo y error de posicion en el hueco.
+        self.cycle_start = 0.0
+        self.cube_metrics = []     # dicts: color, hueco, tiempo_s, error_mm
+        self.recovery_count = 0    # veces que la FSM entro en RECUPERACION
+        self.cycles_started = 0    # ciclos de recogida iniciados (con reintentos)
+        self.grasp_target = None   # (x, y, z) planeado del punto herramienta al agarrar
+
         self.arm_joint_names = [
             'base_first_joint',
             'first_second_joint',
@@ -90,7 +138,20 @@ class SorterExecutor(Node):
         self.step_stable_count = 0
         self.max_joint_speed = 0.18
         self.min_step_duration = 0.45
-        self.joint_tolerance = 0.025
+        self.joint_tolerance = float(
+            self.declare_parameter('joint_tolerance', 0.025).value)
+        # Ultimo paso del deposito: la pinza/cubo toca la plataforma y el hombro
+        # no termina de bajar; se acepta un error mayor solo ahi.
+        self.place_tolerance = float(
+            self.declare_parameter('place_tolerance', 0.06).value)
+        # Con la herramienta inclinada (~30 grados) las esquinas de los dedos
+        # bajan unos 5 mm: se agarra el cubo `grasp_lift` m mas arriba de su
+        # centro (el cubo cuelga mas abajo) y el deposito sube lo mismo.
+        # Medido con collision_check: con 0.0 (por defecto, comportamiento validado en
+        # Gazebo) los dedos penetran 3-5 mm la mesa/plataforma; con 0.010 no.
+        # Falta validar 0.010 en Gazebo antes de hacerlo el valor por defecto.
+        self.grasp_lift = float(
+            self.declare_parameter('grasp_lift', 0.0).value)
 
         # Verificacion visual: el objeto debe aparecer cerca de su plataforma.
         self.verification_start_time = 0.0
@@ -160,6 +221,10 @@ class SorterExecutor(Node):
             10
         )
 
+        self.scene_subscription = self.create_subscription(
+            String, '/scene/ready', self.scene_ready_callback,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                       reliability=ReliabilityPolicy.RELIABLE))
         self.timer = self.create_timer(0.05, self.control_loop)
         self.publish_state()
 
@@ -179,6 +244,7 @@ class SorterExecutor(Node):
             'color': self.active_color,
             'ok': sorted(self.processed_colors),
             'failed': sorted(self.failed_colors),
+            'placed': dict(self.placed_count),
         })
         self.state_publisher.publish(msg)
 
@@ -196,8 +262,11 @@ class SorterExecutor(Node):
 
         previous = self.state
         self.state = new_state
+        if new_state == 'RECUPERACIÓN':
+            self.recovery_count += 1
         if new_state == 'DETECTAR':
             self.detection_wait_start = time.monotonic()
+            self.clear_since = None
         self.publish_state()
         suffix = f' | {reason}' if reason else ''
         self.get_logger().info(
@@ -206,8 +275,8 @@ class SorterExecutor(Node):
         return True
 
     def all_targets_resolved(self):
-        resolved = self.processed_colors | self.failed_colors
-        return self.target_colors.issubset(resolved)
+        """True si la escena quedo vacia o todos los colores objetivo fallaron."""
+        return self.scene_cleared or self.target_colors.issubset(self.failed_colors)
 
     def finish_if_resolved(self):
         if not self.all_targets_resolved():
@@ -217,8 +286,16 @@ class SorterExecutor(Node):
             self.set_state('FIN', 'Todos los objetos objetivo tienen resultado.')
 
         elapsed = time.monotonic() - self.run_start_time
-        successes = sorted(self.processed_colors & self.target_colors)
+        successes = sorted(
+            c for c in self.target_colors
+            if self.placed_count[c] or self.already_in_place[c]
+        )
         failures = sorted(self.failed_colors & self.target_colors)
+        absent = sorted(
+            c for c in self.target_colors
+            if c not in successes and c not in failures
+        )
+        total = sum(self.placed_count[c] for c in self.target_colors)
 
         self.get_logger().info('========== RESUMEN DE CLASIFICACION ==========')
         self.get_logger().info(
@@ -227,7 +304,31 @@ class SorterExecutor(Node):
         self.get_logger().info(
             f'Fallidos: {", ".join(failures) if failures else "ninguno"}'
         )
+        if absent:
+            self.get_logger().info(f'Sin objetos en la escena: {", ".join(absent)}')
+        self.get_logger().info(
+            f'Cubos colocados: {total} (' + ', '.join(
+                f'{c}={self.placed_count[c]}' for c in sorted(self.target_colors)
+            ) + ')'
+        )
         self.get_logger().info(f'Tiempo total: {elapsed:.2f} s')
+        self.get_logger().info(f'Entradas a RECUPERACION: {self.recovery_count}')
+        verified = sum(self.placed_count.values())
+        if self.cycles_started:
+            self.get_logger().info(
+                f'Ciclos de recogida: {self.cycles_started} para {verified} cubos '
+                f'verificados (exito a la primera: '
+                f'{100.0 * verified / self.cycles_started:.0f} %)'
+            )
+        if self.cube_metrics:
+            n = len(self.cube_metrics)
+            mean_t = sum(m['tiempo_s'] for m in self.cube_metrics) / n
+            mean_e = sum(m['error_mm'] for m in self.cube_metrics) / n
+            max_e = max(m['error_mm'] for m in self.cube_metrics)
+            self.get_logger().info(
+                f'Por cubo: {mean_t:.1f} s en promedio; error de posicion '
+                f'{mean_e:.1f} mm en promedio, {max_e:.1f} mm maximo ({n} cubos)'
+            )
         for color, duration in sorted(self.completed_at.items()):
             if color in self.target_colors:
                 self.get_logger().info(
@@ -388,23 +489,59 @@ class SorterExecutor(Node):
         return x, y, z
 
     def _is_at_destination(self, color, detection):
+        """True si el cubo ya esta sobre la plataforma de su color."""
         point = self._coordinates(detection)
         if point is None:
             return False
 
         x, y, z = point
-        expected_y = self.destinations[color]
         return (
-            abs(x - 0.62) <= self.verification_xy_tolerance
-            and abs(y - expected_y) <= self.verification_xy_tolerance
+            placement.on_platform(self.platform_slots[color], x, y)
             and 0.54 <= z <= 0.70
         )
+
+    def _candidates(self, detections):
+        """Detecciones validas de colores objetivo: lista de dicts color/x/y/z."""
+        items = []
+        for detection in detections:
+            if not isinstance(detection, dict):
+                continue
+            color = str(detection.get('color', '')).lower()
+            if color not in self.target_colors:
+                continue
+            point = self._coordinates(detection)
+            if point is None:
+                continue
+            items.append({'color': color, 'x': point[0], 'y': point[1],
+                          'z': point[2], 'detection': detection})
+        return placement.dedupe(items)
+
+    def _occupied(self, color, items):
+        """Huecos ocupados de la plataforma: vistos por camara o usados por el robot."""
+        slots = self.platform_slots[color]
+        seen = placement.occupied_slots(
+            slots, [(i['x'], i['y']) for i in items
+                    if i['color'] == color and self._is_at_destination(color, i['detection'])]
+        )
+        return seen | self.used_slots[color] | self.already_in_place[color]
+
+    def scene_ready_callback(self, msg):
+        if self.scene_ready:
+            return
+        self.scene_ready = True
+        self.detection_wait_start = time.monotonic()
+        self.clear_since = None
+        self.get_logger().info('[ESCENA] Escena aleatoria lista: ' + str(msg.data)[:160])
 
     def detection_callback(self, msg):
         if self.faulted or self.busy or self.state == 'FIN':
             return
+        if not self.scene_ready:
+            self.detection_wait_start = time.monotonic()   # esperar sin agotar el timeout
+            return
 
         detections = self._parse_detections(msg)
+        self.last_detections = detections
 
         if self.state == 'VERIFICAR':
             self.verify_active_object(detections)
@@ -413,65 +550,95 @@ class SorterExecutor(Node):
         if self.state != 'DETECTAR':
             return
 
-        for detection in detections:
-            if not isinstance(detection, dict):
-                continue
+        items = self._candidates(detections)
+        if items:
+            self.seen_any = True
 
-            color = str(detection.get('color', '')).lower()
-            if color not in self.target_colors:
+        pending = []
+        for item in items:
+            color = item['color']
+            if color in self.failed_colors:
                 continue
-            if color in self.processed_colors or color in self.failed_colors:
+            if self._is_at_destination(color, item['detection']):
+                # Ya estaba en su plataforma (p. ej. al reiniciar el nodo).
+                index = placement.slot_index_at(
+                    self.platform_slots[color], item['x'], item['y'],
+                    placement.SLOT_TOLERANCE)
+                if (index is not None and index not in self.used_slots[color]
+                        and index not in self.already_in_place[color]):
+                    self.already_in_place[color].add(index)
+                    self.get_logger().info(
+                        f'[VERIFICAR] {color} ya se encuentra en su plataforma.'
+                    )
                 continue
+            pending.append(item)
 
-            point = self._coordinates(detection)
-            if point is None:
-                continue
+        if not pending:
+            self._check_scene_clear()
+            return
+        self.clear_since = None
 
-            # Evita volver a recoger un objeto que ya estaba en su plataforma
-            # al iniciar/reiniciar el nodo.
-            if self._is_at_destination(color, detection):
-                self.processed_colors.add(color)
-                self.completed_at[color] = time.monotonic() - self.run_start_time
-                self.get_logger().info(
-                    f'[VERIFICAR] {color} ya se encuentra en su plataforma.'
-                )
-                continue
-
-            if not all(
-                name in self.current_positions
-                for name in self.arm_joint_names
-            ):
-                self.get_logger().warning(
-                    'Esperando estados de las articulaciones...'
-                )
-                return
-
-            x, y, z = point
-            self.plan_and_execute(color, x, y, z)
+        if not all(
+            name in self.current_positions
+            for name in self.arm_joint_names
+        ):
+            self.get_logger().warning('Esperando estados de las articulaciones...')
             return
 
-        self.finish_if_resolved()
+        target = placement.pick_order(pending)[0]
+        self.plan_and_execute(target['color'], target['x'], target['y'], target['z'])
+
+    def _check_scene_clear(self):
+        """Da la escena por vacia tras clear_confirm_time s sin cubos pendientes."""
+        if not self.seen_any:
+            return          # nada visto aun: lo maneja detection_timed_out
+        now = time.monotonic()
+        if self.clear_since is None:
+            self.clear_since = now
+            return
+        if now - self.clear_since >= self.clear_confirm_time:
+            self.scene_cleared = True
+            self.finish_if_resolved()
 
     def verify_active_object(self, detections):
         color = self.active_color
-        if color is None:
+        if color is None or self.active_slot is None:
             self.set_state('RECUPERACIÓN', 'No hay objeto activo para verificar.')
             self.recovery_action = 'verification_failed'
             self.recovery_deadline = time.monotonic()
             return
 
-        for detection in detections:
-            if not isinstance(detection, dict):
+        index, slot_x, slot_y = self.active_slot
+        for item in self._candidates(detections):
+            if item['color'] != color:
                 continue
-            if str(detection.get('color', '')).lower() != color:
-                continue
-            if self._is_at_destination(color, detection):
+            if (
+                math.hypot(item['x'] - slot_x, item['y'] - slot_y)
+                <= placement.SLOT_TOLERANCE
+                and 0.54 <= item['z'] <= 0.70
+            ):
+                error_mm = 1000.0 * math.hypot(item['x'] - slot_x, item['y'] - slot_y)
+                self.cube_metrics.append({
+                    'color': color, 'hueco': index + 1,
+                    'tiempo_s': round(time.monotonic() - self.cycle_start, 1),
+                    'error_mm': round(error_mm, 1),
+                })
+                self.get_logger().info(
+                    f'[METRICA] {color} hueco {index + 1}: '
+                    f'{self.cube_metrics[-1]["tiempo_s"]:.1f} s, '
+                    f'error de posicion {error_mm:.1f} mm'
+                )
                 self.processed_colors.add(color)
+                self.placed_count[color] += 1
+                self.used_slots[color].add(index)
+                self.retry_counts[color] = 0
                 self.completed_at[color] = time.monotonic() - self.run_start_time
                 self.object_grasped = False
                 self.get_logger().info(
-                    f'[VERIFICAR] Correcto: cubo {color} detectado en su plataforma.'
+                    f'[VERIFICAR] Correcto: cubo {color} detectado en el hueco '
+                    f'{index + 1} de su plataforma.'
                 )
+                self.active_slot = None
                 self.return_to_detection_or_finish(
                     f'Cubo {color} verificado en destino.'
                 )
@@ -544,11 +711,26 @@ class SorterExecutor(Node):
     def plan_and_execute(self, color, x, y, z):
         self.active_color = color
 
-        destination_y = self.destinations[color]
-        approach_pose = (x, y, z + 0.09, 2.0)
-        grasp_pose = (x, y, z, 2.1)
-        destination_approach_pose = (0.62, destination_y, 0.72, 1.8)
-        place_pose = (0.62, destination_y, 0.62, 2.1)
+        # Hueco libre de la plataforma (visto por camara o usado por el robot).
+        slots = self.platform_slots[color]
+        slot_index = placement.first_free_slot(
+            slots,
+            self._occupied(color, self._candidates(self.last_detections)),
+        )
+        if slot_index is None:
+            self.get_logger().error(f'La plataforma de {color} esta llena.')
+            self.failed_colors.add(color)
+            self.return_to_detection_or_finish(f'Plataforma de {color} llena.')
+            return
+        slot_x, slot_y = slots[slot_index]
+        self.active_slot = (slot_index, slot_x, slot_y)
+
+        lift = self.grasp_lift
+        self.grasp_target = (x, y, z + lift)
+        approach_pose = (x, y, z + 0.09, 2.0)     # sin lift: limita el alcance
+        grasp_pose = (x, y, z + lift, 2.1)
+        destination_approach_pose = (slot_x, slot_y, 0.72, 1.8)
+        place_pose = (slot_x, slot_y, 0.62 + lift, 2.1)
 
         approach = inverse_kinematics_oriented(*approach_pose)
         if approach is None:
@@ -567,9 +749,14 @@ class SorterExecutor(Node):
             self.planning_failure(color, f'IK sin solucion para destino de {color}.')
             return
 
-        place = inverse_kinematics_oriented(
-            *place_pose, seed=destination_approach
-        )
+        place = None
+        for pitch in PLACE_PITCHES:
+            place_pose = (slot_x, slot_y, 0.62 + lift, pitch)
+            place = inverse_kinematics_oriented(
+                *place_pose, seed=destination_approach
+            )
+            if place is not None:
+                break
         if place is None:
             self.planning_failure(color, f'IK sin solucion para depositar {color}.')
             return
@@ -638,12 +825,15 @@ class SorterExecutor(Node):
                 'fsm_state': 'TRANSPORTAR',
             })
         for index, joints in enumerate(place_path[1:], start=1):
-            sequence.append({
+            step = {
                 'type': 'arm',
                 'name': f'Depositar cubo ({index}/8)',
                 'target': list(joints),
                 'fsm_state': 'TRANSPORTAR',
-            })
+            }
+            if index == len(place_path) - 1:
+                step['tolerance'] = self.place_tolerance
+            sequence.append(step)
 
         # SOLTAR
         sequence.append({
@@ -670,6 +860,8 @@ class SorterExecutor(Node):
         self.step_index = 0
         self.object_grasped = False
         self.verification_attempts = 0
+        self.cycle_start = time.monotonic()
+        self.cycles_started += 1
 
         self.get_logger().info(
             f'===== CICLO FSM: {color.upper()} ===== '
@@ -696,6 +888,8 @@ class SorterExecutor(Node):
                 return
 
         self.step_start_time = time.monotonic()
+        if self.current_step.get('name') == 'Cerrar gripper':
+            self.log_grasp_diagnostic()
         self.step_stable_count = 0
 
         self.get_logger().info(
@@ -749,6 +943,18 @@ class SorterExecutor(Node):
 
     def control_loop(self):
         now = time.monotonic()
+
+        if (
+            not self.scene_ready
+            and self.scene_ready_timeout > 0.0
+            and now - self.run_start_time >= self.scene_ready_timeout
+        ):
+            self.scene_ready = True
+            self.detection_wait_start = now
+            self.clear_since = None
+            self.get_logger().warning(
+                f'[ESCENA] /scene/ready no llego en {self.scene_ready_timeout:.0f} s; '
+                'se continua con las detecciones disponibles.')
 
         # Cancelacion en curso: no iniciar ningun movimiento hasta que el
         # controlador confirme que la trayectoria anterior ya no esta activa.
@@ -811,6 +1017,7 @@ class SorterExecutor(Node):
         # Tiempo maximo de espera por detecciones en el estado DETECTAR.
         if (
             self.state == 'DETECTAR'
+            and self.scene_ready
             and not self.busy
             and not self.faulted
             and now - self.detection_wait_start >= self.detection_timeout
@@ -866,10 +1073,11 @@ class SorterExecutor(Node):
 
         # El controlador terminó; comprobar que las articulaciones
         # realmente alcanzaron sus posiciones objetivo.
+        tolerance = float(self.current_step.get('tolerance', self.joint_tolerance))
         reached = all(
             abs(
                 self.current_positions.get(joint, float('inf')) - target
-            ) < self.joint_tolerance
+            ) < tolerance
             for joint, target in zip(
                 self.arm_joint_names,
                 self.step_target_positions,
@@ -890,10 +1098,34 @@ class SorterExecutor(Node):
             return
 
         if elapsed >= self.step_timeout:
+            errors = ', '.join(
+                f'{joint.split("_joint")[0]}={self.current_positions.get(joint, float("nan")) - target:+.3f}'
+                for joint, target in zip(
+                    self.arm_joint_names, self.step_target_positions)
+            )
             self.abort_sequence(
                 f'El brazo no alcanzo la posicion objetivo: '
-                f'{self.current_step["name"]}'
+                f'{self.current_step["name"]} '
+                f'(error rad: {errors}; tolerancia {self.joint_tolerance:.3f})'
             )
+
+    def log_grasp_diagnostic(self):
+        """Registra donde esta realmente la herramienta al cerrar el gripper."""
+        try:
+            q = [self.current_positions[name] for name in self.arm_joint_names]
+            real = forward_kinematics(*q)
+            target = self.grasp_target
+            if target is None:
+                return
+            dx, dy, dz = (1000.0 * (r - t) for r, t in zip(real, target))
+            self.get_logger().info(
+                f'[AGARRE] herramienta real=({real[0]:.3f}, {real[1]:.3f}, {real[2]:.3f}) '
+                f'objetivo=({target[0]:.3f}, {target[1]:.3f}, {target[2]:.3f}) '
+                f'desviacion mm: x={dx:+.1f} y={dy:+.1f} z={dz:+.1f} '
+                f'(inclinacion q2+q3+q4={q[1] + q[2] + q[3]:.3f})'
+            )
+        except Exception as error:  # noqa: BLE001  (diagnostico, nunca debe romper el ciclo)
+            self.get_logger().warning(f'No se pudo calcular el diagnostico de agarre: {error}')
 
     def next_step(self):
         if self.current_step and self.current_step['type'] == 'gripper':
@@ -980,7 +1212,13 @@ class SorterExecutor(Node):
             )
 
     def detection_timed_out(self):
-        pending = sorted(self.target_colors - self.processed_colors - self.failed_colors)
+        if self.seen_any or any(self.placed_count.values()):
+            # Ya se vieron cubos y ahora no queda ninguno pendiente: escena vacia.
+            self.scene_cleared = True
+            self.finish_if_resolved()
+            return
+
+        pending = sorted(self.target_colors - self.failed_colors)
         if not pending:
             self.finish_if_resolved()
             return
