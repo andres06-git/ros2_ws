@@ -22,6 +22,7 @@ setup(
         'console_scripts': [
             'sorter_node = robx7_control.sorter_node:main',
             'rviz_markers = robx7_control.rviz_markers:main',
+            'collision_check = robx7_control.collision_check:main',
         ],
     },
 )
