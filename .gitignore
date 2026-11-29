@@ -1,3 +1,13 @@
 build/
 install/
 log/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Pytest
+.pytest_cache/
+
+# Backups
+*.bak

@@ -30,12 +30,6 @@
     <xacro:property name="fourth_link_mass" value="0.3"/>
     <xacro:property name="fourth_link_rpy" value="0.0 ${PI/2} 0.0"/>
 
-    <!-- Dimensiones y masa del quinto eslabon -->
-    <xacro:property name="fifth_link_length" value="0.18"/>
-    <xacro:property name="fifth_link_radius" value="0.03"/>
-    <xacro:property name="fifth_link_mass" value="0.2"/>
-    <xacro:property name="fifth_link_rpy" value="0.0 ${PI/2} 0.0"/>
-
     <!-- Marco de referencia del robot -->
     <link name="world"/>
 
@@ -139,31 +133,6 @@
         </collision>
     </link>
 
-    <!-- Quinto eslabon del brazo -->
-    <link name="fifth_link">
-    <visual>
-        <origin xyz="${fifth_link_length/2} 0.0 0.0" rpy="${fifth_link_rpy}"/>
-        <geometry>
-            <cylinder radius="${fifth_link_radius}" length="${fifth_link_length}"/>
-        </geometry>
-        <material name="blue"/>
-    </visual>
-
-    <xacro:cylinder_inertia
-        m="${fifth_link_mass}"
-        r="${fifth_link_radius}"
-        l="${fifth_link_length}"
-        o_xyz="${fifth_link_length/2} 0.0 0.0"
-        o_rpy="${fifth_link_rpy}"/>
-
-    <collision>
-        <origin xyz="${fifth_link_length/2} 0.0 0.0" rpy="${fifth_link_rpy}"/>
-            <geometry>
-                <cylinder radius="${fifth_link_radius}" length="${fifth_link_length}"/>
-            </geometry>
-        </collision>
-    </link>
-
     <!-- Union fija entre el mundo y la base -->
     <joint name="world_base_joint" type="fixed">
         <parent link="world"/>
@@ -210,15 +179,5 @@
         <limit lower="-${PI/2}" upper="${PI/2}" effort="${effort}" velocity="${velocity}"/>
         <dynamics damping="${joint_damping}" friction="0.0"/>
     </joint>
-
-    <!-- Quinta articulacion, extension telescopica del brazo -->
-    <joint name="fourth_fifth_joint" type="prismatic">
-    <parent link="fourth_link"/>
-    <child link="fifth_link"/>
-    <origin xyz="${fourth_link_length} 0.0 0.0" rpy="0.0 0.0 0.0"/>
-    <axis xyz="1 0 0"/>
-    <limit lower="0.0" upper="0.10" effort="${effort}" velocity="${velocity}"/>
-    <dynamics damping="${joint_damping}" friction="0.0"/>
-</joint>
 
 </robot>

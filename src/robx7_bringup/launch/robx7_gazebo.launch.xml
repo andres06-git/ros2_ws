@@ -1,48 +1,135 @@
 <launch>
 
-      <!-- Rutas del modelo, configuracion de RViz2 y parametros de Gazebo -->
-      <let name="urdf_path" value="$(find-pkg-share robx7_description)/urdf/robx7.urdf.xacro"/>
-      <let name="rviz_config_path" value="$(find-pkg-share robx7_description)/rviz/robx7_config.rviz"/>
-      <let name="gazebo_config_path" value="$(find-pkg-share robx7_description)/config/robx7_gazebo_config.yaml"/>
+    <!-- Argumentos del clasificador -->
+    <arg name="start_sorter" default="false"/>
+    <arg name="sorter_color" default="rojo"/>
 
-      <!-- Inicia Gazebo con un mundo vacio -->
-      <include file="$(find-pkg-share ros_gz_sim)/launch/gz_sim.launch.py">
-            <arg name="gz_args" value=" -r empty.sdf"/>
-      </include>
-    
-      <!-- Conecta el reloj de Gazebo con ROS 2 -->
-      <node pkg="ros_gz_bridge" exec="parameter_bridge" name="cloc_bridge" 
-          output="screen" args="/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock">
-      </node>
+    <!-- Rutas de los archivos -->
+    <let name="urdf_path"
+         value="$(find-pkg-share robx7_description)/urdf/robx7.urdf.xacro"/>
 
-      <!-- Publica la descripcion y las transformaciones del robot -->
-      <node pkg="robot_state_publisher" exec="robot_state_publisher" name="robot_state_publisher">
-            <param name="robot_description" value="$(command 'xacro $(var urdf_path)')"/>
-            <param name="use_sim_time" value="true"/>
-      </node>
+    <let name="rviz_config_path"
+         value="$(find-pkg-share robx7_description)/rviz/robx7_config.rviz"/>
 
-      <!-- Inserta el modelo robx7 en el mundo de Gazebo -->
-      <node pkg="ros_gz_sim" exec="create" name="spawn_robx7" output="screen" 
-            args="-topic robot_description -name robx7">
-      </node>
+    <let name="world_path"
+         value="$(find-pkg-share robx7_bringup)/worlds/robx7_sorting_world.sdf"/>
 
-      <!-- Inicia el publicador del estado de las articulaciones -->
-      <node pkg="controller_manager" exec="spawner" name="joint_state_broadcaster_spawner" output="screen" 
-            args="joint_state_broadcaster --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+    <!-- Inicia Gazebo con el mundo de clasificacion -->
+    <include file="$(find-pkg-share ros_gz_sim)/launch/gz_sim.launch.py">
+        <arg name="gz_args" value="-r $(var world_path)"/>
+    </include>
 
-      <!-- Inicia el controlador de posicion del brazo -->
-      <node pkg="controller_manager" exec="spawner" name="brazo_position_controller_spawner" output="screen" 
-            args="brazo_position_controller --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+    <!-- Puente del reloj -->
+    <node pkg="ros_gz_bridge"
+          exec="parameter_bridge"
+          name="clock_bridge"
+          output="screen"
+          args="/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock"/>
 
-      <!-- Inicia el controlador de posicion del gripper -->
-      <node pkg="controller_manager" exec="spawner" name="gripper_position_controller_spawner" output="screen" 
-            args="gripper_position_controller --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+    <!-- Puente de imagenes -->
+    <node pkg="ros_gz_bridge"
+          exec="parameter_bridge"
+          name="camera_bridge"
+          output="screen"
+          args="/camera/image@sensor_msgs/msg/Image[ignition.msgs.Image"/>
 
-      <!-- Abre RViz2 con la configuracion personalizada -->
-      <node pkg="rviz2" exec="rviz2" name="rviz" args="-d $(var rviz_config_path)" output="screen">
-            <param name="use_sim_time" value="true"/>
-      </node>
+    <!-- Puente de informacion de la camara -->
+    <node pkg="ros_gz_bridge"
+          exec="parameter_bridge"
+          name="camera_info_bridge"
+          output="screen"
+          args="/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo"/>
 
+    <!-- Transformacion de world a la camara fisica -->
+    <node pkg="tf2_ros"
+          exec="static_transform_publisher"
+          name="world_to_camera_link"
+          output="screen"
+          args="--x 0.75 --y 0.0 --z 1.8
+                --roll 0.0 --pitch 1.5708 --yaw 0.0
+                --frame-id world
+                --child-frame-id camera_link"/>
 
+    <!-- Transformacion al sistema de coordenadas optico de ROS -->
+    <node pkg="tf2_ros"
+          exec="static_transform_publisher"
+          name="camera_link_to_optical"
+          output="screen"
+          args="--x 0.0 --y 0.0 --z 0.0
+                --roll -1.5708 --pitch 0.0 --yaw -1.5708
+                --frame-id camera_link
+                --child-frame-id camera_optical_frame"/>
+
+    <!-- Publica la descripcion y las transformaciones del robot -->
+    <node pkg="robot_state_publisher"
+          exec="robot_state_publisher"
+          name="robot_state_publisher">
+
+        <param name="robot_description"
+               value="$(command 'xacro $(var urdf_path)')"/>
+
+        <param name="use_sim_time" value="true"/>
+    </node>
+
+    <!-- Inserta el robot en Gazebo -->
+    <node pkg="ros_gz_sim"
+          exec="create"
+          name="spawn_robx7"
+          output="screen"
+          args="-topic robot_description -name robx7"/>
+
+    <!-- Controlador de estados articulares -->
+    <node pkg="controller_manager"
+          exec="spawner"
+          name="joint_state_broadcaster_spawner"
+          output="screen"
+          args="joint_state_broadcaster --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+
+    <!-- Controlador de trayectorias del brazo -->
+    <node pkg="controller_manager"
+          exec="spawner"
+          name="arm_trajectory_controller_spawner"
+          output="screen"
+          args="arm_trajectory_controller --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+
+    <!-- Controlador del gripper -->
+    <node pkg="controller_manager"
+          exec="spawner"
+          name="gripper_position_controller_spawner"
+          output="screen"
+          args="gripper_position_controller --controller-manager /controller_manager --controller-manager-timeout 60.0"/>
+
+    <!-- RViz2 -->
+    <node pkg="rviz2"
+          exec="rviz2"
+          name="rviz"
+          args="-d $(var rviz_config_path)"
+          output="screen">
+
+        <param name="use_sim_time" value="true"/>
+    </node>
+
+    <!-- Detector de colores -->
+    <node pkg="robx7_vision"
+          exec="color_detector"
+          name="color_detector"
+          output="screen"/>
+
+    <!-- Marcadores de RViz: cubos detectados y estado de la FSM -->
+    <node pkg="robx7_control"
+          exec="rviz_markers"
+          name="rviz_markers"
+          output="screen"/>
+
+    <!-- Clasificador automatico -->
+    <node pkg="robx7_control"
+          exec="sorter_node"
+          name="robx7_sorter"
+          output="screen"
+          if="$(var start_sorter)">
+
+        <param name="color_filter" value="$(var sorter_color)"/>
+
+    </node>
 
 </launch>

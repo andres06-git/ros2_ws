@@ -77,10 +77,10 @@
     </link>
 
     <!-- Union fija entre el brazo y la base del gripper -->
-    <joint name="fifth_link_gripper_base" type="fixed">
-        <parent link="fifth_link"/>
+    <joint name="fourth_link_gripper_base" type="fixed">
+        <parent link="fourth_link"/>
         <child link="gripper_base"/>
-        <origin xyz="${fifth_link_length} 0 0" rpy="${PI/2} 0.0 0.0"/>
+        <origin xyz="${fourth_link_length} 0 0" rpy="${PI/2} 0.0 0.0"/>
     </joint>
 
     <!-- Articulacion prismatica que controla el dedo izquierdo -->
