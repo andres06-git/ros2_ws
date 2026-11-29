@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.bak
+
+# Artefactos de colcon (si el repo se hace desde ~/ros2_ws)
+build/
+install/
+log/
+
+# Datos grandes generados (el modelo entrenado model.npz SI se versiona)
+*.mcap
+*.db3

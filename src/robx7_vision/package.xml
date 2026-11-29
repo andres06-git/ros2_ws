@@ -3,13 +3,21 @@
 <package format="3">
   <name>robx7_vision</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Deteccion de cubos por color (HSV y red neuronal), generador de escenas y entrenamiento del clasificador.</description>
   <maintainer email="andres.gonzalez5767@alumnos.udg.mx">arch</maintainer>
-  <license>TODO: License declaration</license>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
 
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>tf2_geometry_msgs</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>robx7_control</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <!-- scikit-learn solo lo usa train_classifier (entrenamiento); la deteccion usa numpy. -->
+  <exec_depend>python3-sklearn</exec_depend>
 
   <depend>rclpy</depend>
   <depend>sensor_msgs</depend>

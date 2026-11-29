@@ -3,9 +3,9 @@
 <package format="3">
   <name>robx7_interfaces</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Mensajes y servicios de las practicas de la materia (no los usa la celda de clasificacion).</description>
   <maintainer email="angelignacio7991@gmail.com">angel</maintainer>
-  <license>TODO: License declaration</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

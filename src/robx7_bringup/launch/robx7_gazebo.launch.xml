@@ -1,8 +1,13 @@
 <launch>
 
     <!-- Argumentos del clasificador -->
-    <arg name="start_sorter" default="false"/>
-    <arg name="sorter_color" default="rojo"/>
+    <arg name="random_scene" default="true"/>
+    <arg name="scene_seed" default="-1"/>
+    <arg name="start_sorter" default="true"/>
+    <arg name="sorter_color" default="todos"/>
+    <arg name="classifier" default="mlp"/>
+    <arg name="model_path" default=""/>
+    <arg name="world" default="$(find-pkg-share robx7_bringup)/worlds/robx7_sorting_world_6.sdf"/>
 
     <!-- Rutas de los archivos -->
     <let name="urdf_path"
@@ -12,7 +17,7 @@
          value="$(find-pkg-share robx7_description)/rviz/robx7_config.rviz"/>
 
     <let name="world_path"
-         value="$(find-pkg-share robx7_bringup)/worlds/robx7_sorting_world.sdf"/>
+         value="$(var world)"/>
 
     <!-- Inicia Gazebo con el mundo de clasificacion -->
     <include file="$(find-pkg-share ros_gz_sim)/launch/gz_sim.launch.py">
@@ -113,13 +118,28 @@
     <node pkg="robx7_vision"
           exec="color_detector"
           name="color_detector"
-          output="screen"/>
+          output="screen">
+        <param name="classifier" value="$(var classifier)"/>
+        <param name="model_path" value="$(var model_path)"/>
+    </node>
 
     <!-- Marcadores de RViz: cubos detectados y estado de la FSM -->
     <node pkg="robx7_control"
           exec="rviz_markers"
           name="rviz_markers"
           output="screen"/>
+
+    <!-- Escena aleatoria: coloca 3-6 cubos en posiciones variables y avisa en /scene/ready -->
+    <node pkg="robx7_vision"
+          exec="dataset_generator"
+          name="scene_randomizer"
+          output="screen"
+          if="$(var random_scene)">
+        <param name="mode" value="scene_only"/>
+        <param name="per_color" value="2"/>
+        <param name="seed" value="$(var scene_seed)"/>
+        <param name="keep_alive" value="true"/>
+    </node>
 
     <!-- Clasificador automatico -->
     <node pkg="robx7_control"
@@ -129,6 +149,7 @@
           if="$(var start_sorter)">
 
         <param name="color_filter" value="$(var sorter_color)"/>
+        <param name="wait_for_scene" value="$(var random_scene)"/>
 
     </node>
 
