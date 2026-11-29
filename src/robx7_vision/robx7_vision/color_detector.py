@@ -16,8 +16,23 @@ from geometry_msgs.msg import PointStamped
 
 from cv_bridge import CvBridge
 
+from robx7_vision.classifier import (
+    MlpClassifier, candidates_from_mask, classify_candidates,
+)
+
 from tf2_ros import Buffer, TransformListener, TransformException
 from tf2_geometry_msgs import do_transform_point
+
+
+def default_model_path():
+    """Modelo empaquetado: <share>/robx7_vision/model/model.npz ('' si no existe)."""
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        import os
+        path = os.path.join(get_package_share_directory('robx7_vision'), 'model', 'model.npz')
+        return path if os.path.isfile(path) else ''
+    except Exception:  # noqa: BLE001
+        return ''
 
 
 class ColorDetector(Node):
@@ -104,6 +119,29 @@ class ColorDetector(Node):
         self.camera_info_received = False
         self.last_log_time = 0.0
 
+        # Metodo de clasificacion: 'hsv' (clasico) o 'mlp' (red neuronal).
+        # En modo mlp, una etapa clasica propone candidatos (saturacion alta) y
+        # la red decide el color. Si el modelo no carga se vuelve a 'hsv'.
+        self.classifier_mode = str(
+            self.declare_parameter('classifier', 'hsv').value).lower()
+        model_path = str(self.declare_parameter('model_path', '').value)
+        if self.classifier_mode == 'mlp' and not model_path:
+            model_path = default_model_path()
+        self.min_confidence = float(
+            self.declare_parameter('min_confidence', 0.6).value)
+        self.net = None
+        if self.classifier_mode == 'mlp':
+            try:
+                self.net = MlpClassifier.load(model_path)
+                self.get_logger().info(f'Clasificador IA (MLP) cargado: {model_path}')
+            except Exception as error:  # noqa: BLE001
+                self.get_logger().error(
+                    f'No se pudo cargar el modelo "{model_path}": {error}. '
+                    'Se usa HSV.')
+                self.classifier_mode = 'hsv'
+        self.ai_ms_total = 0.0
+        self.ai_frames = 0
+
         self.get_logger().info(
             'Detector de colores iniciado con TF2.'
         )
@@ -138,6 +176,55 @@ class ColorDetector(Node):
                 f'fx={self.fx:.3f}, fy={self.fy:.3f}, '
                 f'cx={self.cx:.3f}, cy={self.cy:.3f}'
             )
+
+    def _add_detection(
+        self, frame, color, center_x, center_y, area, bbox,
+        msg, camera_to_world, depth, detections, confidence=None
+    ):
+        """Dibuja la deteccion y, si hay TF2, la agrega en base_link."""
+        x, y, w, h = bbox
+
+        cv2.rectangle(frame, (x, y), (x + w, y + h), (255, 255, 255), 2)
+        cv2.circle(frame, (center_x, center_y), 5, (255, 255, 255), -1)
+        cv2.putText(
+            frame,
+            f'{color} ({center_x}, {center_y})',
+            (x, max(y - 10, 20)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (255, 255, 255),
+            2
+        )
+
+        # No publicar coordenadas sin TF2 disponible.
+        if camera_to_world is None:
+            return
+
+        # Centro del objeto en coordenadas del sistema optico de la camara.
+        point_camera = PointStamped()
+        point_camera.header.stamp = msg.header.stamp
+        point_camera.header.frame_id = self.camera_frame
+        point_camera.point.x = (center_x - self.cx) * depth / self.fx
+        point_camera.point.y = (center_y - self.cy) * depth / self.fy
+        point_camera.point.z = depth
+
+        # Transformar el punto al marco de referencia del robot mediante TF2.
+        point_world = do_transform_point(point_camera, camera_to_world)
+
+        detection = {
+            'color': color,
+            'center_x': center_x,
+            'center_y': center_y,
+            'frame_id': self.target_frame,
+            'world_x': round(point_world.point.x, 4),
+            'world_y': round(point_world.point.y, 4),
+            'world_z': round(point_world.point.z, 4),
+            'area': float(round(area, 2))
+        }
+        if confidence is not None:
+            detection['confianza'] = confidence
+
+        detections.append(detection)
 
     def image_callback(self, msg):
 
@@ -179,7 +266,28 @@ class ColorDetector(Node):
 
             debug_stats = []
 
-            for color, ranges in self.color_ranges.items():
+            # Modo IA: una etapa clasica propone candidatos y la red decide el
+            # color. En modo HSV se recorre cada rango de color como siempre.
+            color_items = list(self.color_ranges.items())
+            if self.classifier_mode == 'mlp':
+                color_items = []
+                started = time.perf_counter()
+                accepted = classify_candidates(
+                    frame, self.net, self.min_confidence
+                )
+                self.ai_ms_total += (time.perf_counter() - started) * 1000.0
+                self.ai_frames += 1
+                for found in accepted:
+                    self._add_detection(
+                        frame, found['color'],
+                        found['center_x'], found['center_y'],
+                        found['area'], found['bbox'],
+                        msg, camera_to_world, depth, detections,
+                        found['confianza']
+                    )
+                debug_stats.append(f'IA: aceptados={len(accepted)}')
+
+            for color, ranges in color_items:
 
                 mask = np.zeros(
                     hsv.shape[:2],
@@ -236,88 +344,13 @@ class ColorDetector(Node):
                     f'objetos={objects}'
                 )
 
-                for contour in contours:
-
-                    area = cv2.contourArea(contour)
-
-                    if area < 450 or area > 2000:
-                        continue
-
-                    x, y, w, h = cv2.boundingRect(contour)
-
-                    center_x = int(x + w / 2)
-                    center_y = int(y + h / 2)
-
-                    # Dibujar deteccion en la imagen.
-                    cv2.rectangle(
-                        frame,
-                        (x, y),
-                        (x + w, y + h),
-                        (255, 255, 255),
-                        2
+                for found in candidates_from_mask(mask):
+                    self._add_detection(
+                        frame, color,
+                        found['center_x'], found['center_y'],
+                        found['area'], found['bbox'],
+                        msg, camera_to_world, depth, detections
                     )
-
-                    cv2.circle(
-                        frame,
-                        (center_x, center_y),
-                        5,
-                        (255, 255, 255),
-                        -1
-                    )
-
-                    cv2.putText(
-                        frame,
-                        f'{color} ({center_x}, {center_y})',
-                        (x, max(y - 10, 20)),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.5,
-                        (255, 255, 255),
-                        2
-                    )
-
-                    # No publicar coordenadas sin TF2 disponible.
-                    if camera_to_world is None:
-                        continue
-
-                    # Convertir el centro del objeto a coordenadas
-                    # del sistema optico de la camara.
-                    point_camera = PointStamped()
-
-                    point_camera.header.stamp = msg.header.stamp
-                    point_camera.header.frame_id = self.camera_frame
-
-                    point_camera.point.x = (
-                        (center_x - self.cx) * depth / self.fx
-                    )
-
-                    point_camera.point.y = (
-                        (center_y - self.cy) * depth / self.fy
-                    )
-
-                    point_camera.point.z = depth
-
-                    # Transformar el punto al marco world mediante TF2.
-                    point_world = do_transform_point(
-                        point_camera,
-                        camera_to_world
-                    )
-
-                    world_x = point_world.point.x
-                    world_y = point_world.point.y
-                    world_z = point_world.point.z
-
-                    detection = {
-                        'color': color,
-                        'center_x': center_x,
-                        'center_y': center_y,
-                        'frame_id': self.target_frame,
-                        'world_x': round(world_x, 4),
-                        'world_y': round(world_y, 4),
-                        'world_z': round(world_z, 4),
-                        'area': float(round(area, 2))
-                    }
-
-                    detections.append(detection)
 
             # Publicar detecciones.
             result_msg = String()
@@ -342,12 +375,18 @@ class ColorDetector(Node):
             if current_time - self.last_log_time >= 2.0:
 
                 self.get_logger().info(
-                    f'DIAGNOSTICO HSV: {debug_stats}'
+                    f'DIAGNOSTICO {self.classifier_mode.upper()}: {debug_stats}'
                 )
 
                 self.get_logger().info(
                     f'Objetos detectados mediante TF2: {detections}'
                 )
+
+                if self.ai_frames:
+                    self.get_logger().info(
+                        f'IA: {self.ai_ms_total / self.ai_frames:.2f} ms por '
+                        f'imagen en {self.ai_frames} imagenes'
+                    )
 
                 self.last_log_time = current_time
 
